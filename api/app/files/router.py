@@ -16,16 +16,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import FormData, UploadFile
 
 from app import storage
-from app.auth import current_user
+from app.auth import CurrentUser, current_user
 from app.db import get_session
 from app.errors import ApiError
-from app.models import User
 
 from . import service
 from .schemas import FileList, FileOut
 
 DbSession = Annotated[AsyncSession, Depends(get_session)]
-CurrentUser = Annotated[User, Depends(current_user)]
 
 router = APIRouter(prefix="/api/files", tags=["files"], dependencies=[Depends(current_user)])
 

@@ -17,16 +17,18 @@ from sqlalchemy.orm import aliased
 from starlette.datastructures import UploadFile
 
 from app import storage
+from app.auth import Permissions
 from app.errors import ApiError
 from app.models import File, FileVersion, User
 
-from .schemas import FileList, FileOut, Permissions, UserRef
+from .schemas import FileList, FileOut, UserRef
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_CONTENT_TYPE = "application/octet-stream"
 
-# Phase 1 has no rights yet: the admin may do everything.
+# Phase 1 has no rights yet: the admin may do everything. The rights rules replace
+# this with app.auth.permissions_for for the requesting user.
 _ALL_RIGHTS = Permissions(can_read=True, can_update=True, can_share=True, can_delete=True)
 
 _Owner = aliased(User, name="owner")

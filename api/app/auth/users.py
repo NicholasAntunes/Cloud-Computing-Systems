@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+from typing import Annotated
 
-from fastapi import Request
+from fastapi import Depends, Request
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -58,7 +59,8 @@ async def current_user(request: Request) -> User:
     ``get_session``. Otherwise the request's transaction, and a pooled database
     connection, would stay open while an upload streams to Blob Storage. The
     returned ``User`` is detached but fully loaded: read its fields and use
-    ``user.id`` for foreign keys.
+    ``user.id`` for foreign keys. It is also stored in ``request.state.user``, so
+    the error handlers know whose failure to record in the LogBook.
 
     Raises:
         RuntimeError: there is no active admin (answered as 500 ``INTERNAL_ERROR``).
@@ -72,4 +74,9 @@ async def current_user(request: Request) -> User:
         )
     if user is None:
         raise RuntimeError("No active admin user; one is created at startup.")
+    request.state.user = user
     return user
+
+
+# The parameter type for "the user making the request": ``user: CurrentUser``.
+CurrentUser = Annotated[User, Depends(current_user)]
