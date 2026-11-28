@@ -2,6 +2,11 @@
 
 Every endpoint depends on ``current_user`` (router-level), so Phase 2 only has to
 change that dependency to require a valid token.
+
+Upload, list and download write one LogBook entry each (docs/API.md "LogEntry"):
+``logged(Action.X)`` names the action, the success entry is committed with the
+operation (``log_event``), and the error handlers in ``app.errors`` write the
+failure entry. The detail route writes none.
 """
 
 from __future__ import annotations
@@ -18,7 +23,8 @@ from starlette.datastructures import FormData, UploadFile
 from app import storage
 from app.auth import CurrentUser, current_user
 from app.db import get_session
-from app.errors import ApiError
+from app.errors import ApiError, mark_success_logged
+from app.logbook import Action, log_event, logged
 
 from . import service
 from .schemas import FileList, FileOut
@@ -50,7 +56,7 @@ _UPLOAD_FORM = {
 }
 
 
-@router.post("", status_code=201, openapi_extra=_UPLOAD_FORM)
+@router.post("", status_code=201, openapi_extra=_UPLOAD_FORM, dependencies=[logged(Action.UPLOAD)])
 async def upload_file(request: Request, user: CurrentUser, session: DbSession) -> FileOut:
     """Upload a new file as version 1: ``multipart/form-data`` with one field ``file``."""
     # The form is parsed here instead of declaring an ``UploadFile`` parameter,
@@ -61,17 +67,22 @@ async def upload_file(request: Request, user: CurrentUser, session: DbSession) -
     _check_content_length(request, max_bytes)
     async with request.form(max_files=1) as form:
         upload = _uploaded_file(form)
-        return await service.create_file(session, user, upload, max_bytes)
+        return await service.create_file(session, request, user, upload, max_bytes)
 
 
-@router.get("")
+@router.get("", dependencies=[logged(Action.LIST)])
 async def list_files(
+    request: Request,
+    user: CurrentUser,
     session: DbSession,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> FileList:
     """Files the user may read, newest ``updated_at`` first."""
-    return await service.list_files(session, limit, offset)
+    async with session.begin():
+        page = await service.list_files(session, limit, offset)
+        await log_event(session, request, Action.LIST, user)
+    return page
 
 
 @router.get("/{file_id}")
@@ -80,9 +91,11 @@ async def get_file(file_id: uuid.UUID, session: DbSession) -> FileOut:
     return await service.get_file(session, file_id)
 
 
-@router.get("/{file_id}/download")
+@router.get("/{file_id}/download", dependencies=[logged(Action.DOWNLOAD)])
 async def download_file(
     file_id: uuid.UUID,
+    request: Request,
+    user: CurrentUser,
     session: DbSession,
     version: Annotated[int | None, Query(ge=1)] = None,
 ) -> StreamingResponse:
@@ -96,6 +109,19 @@ async def download_file(
     async with session.begin():
         file, file_version = await service.find_version(session, file_id, version)
     download = await storage.open_download(file_version.blob_name)
+    # Recorded once the blob is open, so a missing blob or a storage error leaves
+    # only its failure entry; committed before the stream starts, so a connection
+    # dropped half-way changes nothing (docs/API.md "LogEntry").
+    async with session.begin():
+        await log_event(
+            session,
+            request,
+            Action.DOWNLOAD,
+            user,
+            file_id=file.id,
+            version_no=file_version.version_no,
+        )
+    mark_success_logged(request)
     headers = {
         # Set directly rather than as media_type, so Starlette adds no charset.
         "Content-Type": download.content_type,

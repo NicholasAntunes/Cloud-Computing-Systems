@@ -104,7 +104,7 @@ One LogBook row. Returned by `GET /api/logbook` and the JSON export; the CSV exp
 
 - Flat on purpose, so the list, the JSON export and the CSV columns are the same fields.
 - `user_id` is `null` only for a `LOGIN_FAILED` with an unknown username; `username` is then the name that was typed.
-- `file_id` and `version_no` are `null` when the action isn't about one file. `file_id` can name a file that doesn't exist: ID-guessing attempts are recorded too.
+- `file_id` and `version_no` are `null` when the action isn't about one file. `file_id` can name a file that doesn't exist: ID-guessing attempts are recorded too. A failure entry takes `file_id` from the path when it is a valid UUID; its `version_no` is `null`.
 - `ip` is the client's address (Caddy passes it on; see D's `FORWARDED_ALLOW_IPS`). `user_agent` is cut to 512 characters.
 
 | `action` | Written by |
@@ -121,7 +121,7 @@ One LogBook row. Returned by `GET /api/logbook` and the JSON export; the CSV exp
 | `USER_CREATE` | `POST /api/users` |
 | `USER_DEACTIVATE` | `POST /api/users/{id}/deactivate` |
 
-**One request, one entry.** Once the user is known, every request to one of these endpoints writes exactly one entry: `success: true` if it answers 2xx, otherwise `success: false`. A request turned away with `401` before the user is known (no token, expired token) writes nothing. Login is the exception: it always writes `LOGIN` or `LOGIN_FAILED`. A `DOWNLOAD` is recorded when the download starts; a connection dropped half-way isn't recorded as a failure.
+**One request, one entry.** Once the user is known, every request to one of these endpoints writes exactly one entry: `success: true` if it answers 2xx, otherwise `success: false`. A request turned away with `401` before the user is known (no token, expired token) writes nothing. Login is the exception: it always writes `LOGIN` or `LOGIN_FAILED`. A `DOWNLOAD` is recorded when the download starts (file found, blob opened, entry committed before the first byte); a connection dropped or a storage error half-way isn't recorded as a failure.
 
 `details` is `null` or one of:
 
