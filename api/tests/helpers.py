@@ -34,7 +34,8 @@ def make_settings(**overrides: Any):
         "blob_connection_string": BLOB_CONNECTION_STRING,
         "blob_container": TEST_CONTAINER,
         "database_url": TEST_DATABASE_URL,
-        "jwt_secret": "test-jwt-secret",
+        # 32 bytes or more, or PyJWT warns about a short HMAC key on every token.
+        "jwt_secret": "test-jwt-secret-of-at-least-32-bytes",
         "max_upload_mb": 100,
         "admin_username": ADMIN_USERNAME,
         "admin_email": ADMIN_EMAIL,
@@ -42,6 +43,18 @@ def make_settings(**overrides: Any):
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
+
+
+def auth_headers(user_id: int, settings: Any) -> dict[str, str]:
+    """``Authorization: Bearer`` with a fresh access token for user ``user_id``.
+
+    Signed by the app's own ``create_access_token`` with ``settings.jwt_secret``,
+    like login's, but without a login: no refresh token, no ``LOGIN`` entry.
+    """
+    from app.auth.tokens import create_access_token
+    from app.models import User
+
+    return {"Authorization": f"Bearer {create_access_token(User(id=user_id), settings)}"}
 
 
 def assert_error(response: httpx.Response, status: int, code: str) -> dict[str, Any]:

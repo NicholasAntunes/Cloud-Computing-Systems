@@ -44,7 +44,7 @@ Returned by the list, upload and file detail endpoints.
 
 - `size_bytes`, `updated_at` and `updated_by` describe the **current version**.
 - `permissions` is what **the logged-in user** may do with **this file**. Use it to show or hide Download / New version / Restore / Share / Delete. Don't work rights out from `role` in the client; the server decides.
-- Phase 1 (no login yet): every file belongs to the seeded admin user and every permission is `true`. The shape doesn't change later.
+- `owner` is the user who uploaded the file. Until the rights rules land (see [Auth dependencies](#auth-dependencies--appauth-a)), every permission is `true`; the shape doesn't change when they do.
 
 ### User
 
@@ -103,13 +103,13 @@ One LogBook row. Returned by `GET /api/logbook` and the JSON export; the CSV exp
 ```
 
 - Flat on purpose, so the list, the JSON export and the CSV columns are the same fields.
-- `user_id` is `null` only for a `LOGIN_FAILED` with an unknown username; `username` is then the name that was typed.
+- `user_id` is `null` only for a `LOGIN_FAILED` with an unknown username or a malformed login body; `username` is then the name that was typed, in lower case (as login matches it), or `null` if no name came as text PostgreSQL can store (missing, not a string, or containing a NUL character or an unpaired surrogate such as `"\ud800"`).
 - `file_id` and `version_no` are `null` when the action isn't about one file. `file_id` can name a file that doesn't exist: ID-guessing attempts are recorded too. A failure entry takes `file_id` from the path when it is a valid UUID; its `version_no` is `null`.
 - `ip` is the client's address (Caddy passes it on; see D's `FORWARDED_ALLOW_IPS`). `user_agent` is cut to 512 characters.
 
 | `action` | Written by |
 |---|---|
-| `LOGIN` / `LOGIN_FAILED` | `POST /api/auth/login`. `LOGIN_FAILED` is always `success: false`: wrong username or password, deactivated account, or rate-limited |
+| `LOGIN` / `LOGIN_FAILED` | `POST /api/auth/login`. `LOGIN_FAILED` is always `success: false`: wrong username or password, deactivated account, malformed body, or rate-limited |
 | `LOGOUT` | `POST /api/auth/logout` |
 | `LIST` | `GET /api/files` |
 | `UPLOAD` | `POST /api/files` |
@@ -121,7 +121,7 @@ One LogBook row. Returned by `GET /api/logbook` and the JSON export; the CSV exp
 | `USER_CREATE` | `POST /api/users` |
 | `USER_DEACTIVATE` | `POST /api/users/{id}/deactivate` |
 
-**One request, one entry.** Once the user is known, every request to one of these endpoints writes exactly one entry: `success: true` if it answers 2xx, otherwise `success: false`. A request turned away with `401` before the user is known (no token, expired token) writes nothing. Login is the exception: it always writes `LOGIN` or `LOGIN_FAILED`. A `DOWNLOAD` is recorded when the download starts (file found, blob opened, entry committed before the first byte); a connection dropped or a storage error half-way isn't recorded as a failure.
+**One request, one entry.** Once the user is known, every request to one of these endpoints writes exactly one entry: `success: true` if it answers 2xx, otherwise `success: false`. A request turned away with `401` before the user is known (no token, expired token) writes nothing. Login is the exception: it always writes `LOGIN` or `LOGIN_FAILED`, even for a body that fails validation (`400`). A `DOWNLOAD` is recorded when the download starts (file found, blob opened, entry committed before the first byte); a connection dropped or a storage error half-way isn't recorded as a failure.
 
 `details` is `null` or one of:
 
@@ -158,8 +158,9 @@ await apiFetch('/api/files', { method: 'POST', body: form });
 | Success | `201 Created`, body: File (with `current_version: 1`) |
 | No `file` field / empty file / file name empty or over 255 characters | `400` `VALIDATION_ERROR` |
 | Over 100 MB (`MAX_UPLOAD_MB`; 1 MB = 1024 × 1024 bytes) | `413` `FILE_TOO_LARGE` |
-| No WRITE right (Phase 2) | `403` `FORBIDDEN` |
+| No WRITE right (a `viewer`; see the User's `capabilities.upload`) | `403` `FORBIDDEN` |
 
+- The token (`401`), the role (`403`) and the declared size (`Content-Length`, `413`) are checked in that order **before the body is read**, so a refused upload stores nothing. Once the user is known, a refused upload is logged as a failed `UPLOAD` ([LogEntry](#logentry)).
 - Any file type is accepted. `content_type` is the type the browser sends with the file, or `application/octet-stream` if it is missing or not a valid header value.
 - Uploading a name that already exists creates a **new, separate file** with a new `id`. New versions of a file come in Phase 5 (`POST /api/files/{id}/versions`).
 
@@ -173,7 +174,7 @@ await apiFetch('/api/files', { method: 'POST', body: form });
 - `filename` is an ASCII fallback (other characters, `"` and `\` become `_`); the exact name is in `filename*=UTF-8''…` and in the File's `name`.
 - Without `version` you get the current version.
 - Unknown or deleted file, or no such version → `404` `NOT_FOUND`. `version` below 1 or not a number → `400` `VALIDATION_ERROR`.
-- From Phase 2 a plain `<a href>` can't send the Bearer header, so download with `fetch` → `blob()` → object URL:
+- A plain `<a href>` can't send the Bearer header, so download with `fetch` → `blob()` → object URL:
 
 ```js
 const res = await apiFetch(`/api/files/${id}/download`);
@@ -182,8 +183,6 @@ const a = Object.assign(document.createElement('a'), { href: url, download: file
 a.click();
 URL.revokeObjectURL(url);
 ```
-
-Build it this way from Phase 1 so nothing changes later.
 
 ### File detail — `GET /api/files/{id}`
 
@@ -211,19 +210,33 @@ Set-Cookie: refresh_token=…; HttpOnly; Secure; SameSite=Strict; Path=/api/auth
 
 | Result | Response |
 |---|---|
-| Wrong username **or** password, or account deactivated | `401` `INVALID_CREDENTIALS` (same message for all, so usernames can't be guessed) |
+| Wrong username **or** password, or account deactivated | `401` `INVALID_CREDENTIALS` (same message for all, so usernames can't be guessed); writes `LOGIN_FAILED` |
+| `username` contains a NUL character or an unpaired surrogate (`"\ud800"`), or `password` an unpaired surrogate | `401` `INVALID_CREDENTIALS`, as for an unknown username or a wrong password (no user can have them); writes `LOGIN_FAILED`, with `username` `null` if the username was the problem |
+| Body not JSON (or not sent as `application/json`, or nested too deeply to read), or `username` or `password` missing or not a string | `400` `VALIDATION_ERROR`; still a login attempt: writes `LOGIN_FAILED` with `details` `{"error": "VALIDATION_ERROR"}` and the typed username if there is one |
 | Too many attempts | `429` `RATE_LIMITED` with a `Retry-After` header (seconds) |
 
 The username is matched case-insensitively: usernames are stored in lower case and login lowercases what was typed, so a phone keyboard that capitalises the first letter doesn't break login.
 
 ### Tokens
 
-- **Access token:** JWT, 15 min, sent as `Authorization: Bearer <token>`. Keep it **in memory only** (React state / a module variable), not `localStorage`, so XSS can't steal it.
-- **Refresh token:** 7 days, `HttpOnly` cookie. The client never reads it; the browser sends it to `/api/auth/*` automatically.
+- **Access token:** JWT (HS256; claims `sub` = user ID as a string, `iat`, `exp`), 15 min, sent as `Authorization: Bearer <token>`. Treat it as opaque: `expires_in` and `user` in the login body say what the client needs. Keep it **in memory only** (React state / a module variable), not `localStorage`, so XSS can't steal it.
+- **Refresh token:** 7 days, `HttpOnly` cookie. The client never reads it; the browser sends it to `/api/auth/*` automatically. The server keeps only its SHA-256 hash; every refresh replaces it with a new one (rotation), and logout revokes it. Presenting a replaced or revoked one again logs the user out everywhere ([reuse detection](#refresh--post-apiauthrefresh)).
 
 ### Refresh — `POST /api/auth/refresh`
 
-No body. `200` with the same body as login and a new refresh cookie (rotated). `401` → show the login page.
+No body and no access token: the browser sends the refresh cookie. `200` with the same body as login and a new refresh cookie. The token is **rotated**: the old one is revoked in the same transaction and refused from then on. Not written to the LogBook.
+
+| Result | Response |
+|---|---|
+| No refresh cookie | `401` `NOT_AUTHENTICATED` |
+| Refresh token unknown or expired, or the account deactivated | `401` `TOKEN_EXPIRED` |
+| Refresh token already revoked: used by a refresh, logged out, or revoked by a deactivation (also if it has expired since) | `401` `TOKEN_EXPIRED`, and **every** refresh token of that user is revoked (reuse detection, below) |
+
+Either `401` → show the login page.
+
+**Reuse detection.** A revoked token presented again means a copy of the cookie exists (stolen, or a second tab holding the same one), and the server can't tell whether the user or an attacker sent it. So it revokes all of that user's refresh tokens, in a transaction of its own that commits before the `401`: a thief holding the newer token loses it too. The `401` is the same as for any other refused refresh. An expired token that was never revoked is not reuse (the user stayed away too long): nothing else changes. Not written to the LogBook (no action fits); the server log gets a warning with the user ID and the token's row ID, never the token or its hash.
+
+A cookie can be used once: of two refreshes sent at the same moment with the same cookie, one gets `200` and the other `401`. So run one refresh at a time and let every request waiting for it share its result, as the [client wrapper](#suggested-client-wrapper) does. **Trade-off for the client:** two tabs refreshing at the very same moment (e.g. both reloaded) still collide, and the losing tab's refresh counts as reuse. That tab shows the login page, and the user's other sessions end too: the winning tab and other devices keep their access token until it expires (at most 15 minutes), then their refresh gets `401` and they show the login page. The same happens if a logout's response is lost and the browser later refreshes with the logged-out cookie. To avoid the collision, the client can run the refresh inside `navigator.locks.request('refresh', …)` (Web Locks API): tabs then take turns, and each sends the cookie the previous one received.
 
 Call it:
 1. **On page load**, to get an access token after a reload (if it returns 401, the user isn't logged in).
@@ -231,11 +244,16 @@ Call it:
 
 ### Logout — `POST /api/auth/logout`
 
-`204 No Content`. Revokes the refresh token and clears the cookie. Then drop the access token from memory.
+`204 No Content`. Needs the access token, like every route except login and refresh. Revokes the refresh token in the cookie, clears the cookie (`Max-Age=0`) and writes `LOGOUT`. Then drop the access token from memory.
+
+- Without a refresh cookie, or with one already revoked, there is nothing to revoke: still `204` and `LOGOUT`.
+- Only this browser's session ends; the user's sessions on other devices stay logged in.
+- The access token isn't stored, so it can't be revoked: it stays valid until it expires (at most 15 minutes). Dropping it from memory is what ends it in the client.
+- With an expired access token, logout gets `401` `TOKEN_EXPIRED` like any other request and revokes nothing. Refresh once and retry it, as the client wrapper does; otherwise the refresh cookie stays valid and the next page load logs the user back in.
 
 ### Current user — `GET /api/auth/me`
 
-`200` User.
+`200` User: the user the access token belongs to, reloaded from the database. Without a valid token, `401` like every other route. Not written to the LogBook.
 
 ## Users (admin only)
 
@@ -316,8 +334,8 @@ Every error has the same body:
 | Status | `code` | When |
 |---|---|---|
 | 400 | `VALIDATION_ERROR` | Missing or invalid input |
-| 401 | `NOT_AUTHENTICATED` | No token |
-| 401 | `TOKEN_EXPIRED` | Access token expired or invalid → refresh and retry |
+| 401 | `NOT_AUTHENTICATED` | No access token; on refresh, no refresh cookie |
+| 401 | `TOKEN_EXPIRED` | Access token expired or invalid, or the account was deactivated → refresh and retry. On refresh itself: refresh token expired, invalid or already used → log in again |
 | 401 | `INVALID_CREDENTIALS` | Login failed |
 | 403 | `FORBIDDEN` | The user can see the file but lacks this right (e.g. UPDATE); a `viewer` tries to upload; a non-admin calls an admin endpoint |
 | 404 | `NOT_FOUND` | The file doesn't exist **or the user may not read it**. We don't reveal that a file exists. Also for a malformed ID and an unknown route |
@@ -332,13 +350,15 @@ Successful responses use `200 OK`, `201 Created` (upload, new version, restore) 
 
 ## Suggested client wrapper
 
-One function that every call goes through, so Phase 2 only changes this file:
+One function that every call goes through, so the token handling lives in one place:
 
 ```ts
 let accessToken: string | null = null;
+let refreshing: Promise<User | null> | null = null;
 
-// Login, refresh and logout must never trigger a refresh-and-retry themselves.
-const NO_RETRY = ['/api/auth/login', '/api/auth/refresh', '/api/auth/logout'];
+// Login and refresh must never trigger a refresh-and-retry themselves. Logout may: with an
+// expired access token it would fail and leave the refresh cookie valid.
+const NO_RETRY = ['/api/auth/login', '/api/auth/refresh'];
 
 export async function login(username: string, password: string): Promise<User> {
   const res = await apiFetch('/api/auth/login', {
@@ -352,15 +372,20 @@ export async function login(username: string, password: string): Promise<User> {
 }
 
 // Call on page load too: returns the user if the refresh cookie is still valid, otherwise null.
-export async function refresh(): Promise<User | null> {
-  const res = await fetch('/api/auth/refresh', { method: 'POST' });
-  if (!res.ok) {
-    accessToken = null;
-    return null;
-  }
-  const body = await res.json();
-  accessToken = body.access_token;
-  return body.user;
+// One refresh at a time: the cookie is rotated, so a second refresh with the same cookie gets 401
+// and, as reuse, ends all of the user's sessions (see Refresh).
+export function refresh(): Promise<User | null> {
+  refreshing ??= (async () => {
+    const res = await fetch('/api/auth/refresh', { method: 'POST' });
+    if (!res.ok) {
+      accessToken = null;
+      return null;
+    }
+    const body = await res.json();
+    accessToken = body.access_token;
+    return body.user;
+  })().finally(() => { refreshing = null; });
+  return refreshing;
 }
 
 export async function logout(): Promise<void> {
@@ -462,7 +487,8 @@ class FileAccess:
     permissions: Permissions  # the same object the File JSON returns
 
 
-async def current_user(request: Request) -> User: ...
+# credentials: the Authorization: Bearer header, read by FastAPI's HTTPBearer (Swagger's Authorize button).
+async def current_user(request: Request, credentials: HTTPAuthorizationCredentials | None) -> User: ...
 CurrentUser = Annotated[User, Depends(current_user)]
 
 # Returns the dependency, so it goes inside Depends(): Depends(require(Right.READ)).
@@ -487,7 +513,8 @@ All of these import from `app.auth`, as do `Permissions` and `Capabilities` (the
 
 - The rules live in one pure function in `app/auth/rights.py` that works out a user's `Permissions` on a file (`permissions_for`). `require()` and the `permissions` in the File JSON both use it, so the UI and the server can't disagree. Likewise `capabilities_for` works out a user's `capabilities` from the role; `require_write` and `UserOut.from_user` use it, and `require_admin` checks `role = admin`.
 - `current_user` and `require()` use their own short session, as `current_user` does today, so no database connection stays open while a file streams.
-- **Until A's login pull request lands**, stubs with the final names and signatures are on `main`: `current_user` returns the admin, `require()` returns the file (404 if missing or deleted) with every permission `true`, and `require_write` / `require_admin` return the admin (they already check the role). Build against these now.
+- `current_user` reads the access token and reloads the user from the database on every request, so a deactivation takes effect at once. It sets `request.state.user` only when it lets the request through, so its `401`s write no LogBook entry.
+- **Until the rights rules land**, `require()` is a stub with the final name and signature: it returns the file (404 if missing or deleted) with every permission `true`. `require_write` / `require_admin` already check the role. Build against these now.
 
 Example, B's new-version route:
 
@@ -520,4 +547,4 @@ async def new_version(
 
 **`logbook` table (B):** no foreign keys, because it records attempts on files and users that may not exist and must never fail because of them. Columns as in [PLAN §6](PLAN.md#6-data-model): `ts timestamptz` default `now()`, `username varchar(50)`, `action varchar(20)`, `ip varchar(45)`, `user_agent varchar(512)`, `details jsonb`. Indexes on `ts`, `(username, action, ts)` and `(ip, action, ts)`; the last two serve the login rate limit.
 
-**Revoking a user's refresh tokens (B's deactivate):** `UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = :id AND revoked_at IS NULL`, in the same transaction as `is_active = false`.
+**Revoking a user's refresh tokens (B's deactivate):** `UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = :id AND revoked_at IS NULL`, in the same transaction as `is_active = false`. Refresh's reuse detection runs the same single statement in its own transaction (`revoke_all_refresh_tokens` in `app/auth/tokens.py`) and never locks the `users` row; keep deactivation's revocation one statement like this, so the two lock shared rows in the same order and can't deadlock.

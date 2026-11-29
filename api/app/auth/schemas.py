@@ -1,10 +1,10 @@
-"""Response bodies of the auth and user endpoints: the User object of docs/API.md."""
+"""Bodies of the auth and user endpoints: the User object of docs/API.md and login."""
 
 from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
 from app.models import User
 from app.schemas import UtcDateTime
@@ -39,3 +39,26 @@ class UserOut(BaseModel):
             created_at=user.created_at,
             capabilities=capabilities_for(user),
         )
+
+
+class LoginRequest(BaseModel):
+    """Body of ``POST /api/auth/login``.
+
+    No length or format rules on purpose: every string reaches the login code,
+    which answers ``401 INVALID_CREDENTIALS`` and writes ``LOGIN_FAILED``. A
+    missing or non-string field is ``400 VALIDATION_ERROR``, also with
+    ``LOGIN_FAILED``.
+    ``password`` is a ``SecretStr``, so it never shows up in a log or traceback.
+    """
+
+    username: str
+    password: SecretStr
+
+
+class TokenOut(BaseModel):
+    """Body of login and refresh: the access token and the logged-in user."""
+
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int  # seconds until the access token expires
+    user: UserOut

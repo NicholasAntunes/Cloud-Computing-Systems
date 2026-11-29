@@ -1,7 +1,8 @@
 """The ``/api/files`` endpoints of Phase 1: upload, list, detail, download (docs/API.md).
 
-Every endpoint depends on ``current_user`` (router-level), so Phase 2 only has to
-change that dependency to require a valid token.
+Every endpoint depends on ``current_user`` (router-level), so a request without a
+valid token is refused with 401 before the route runs. Upload also depends on
+``require_write`` (docs/API.md "Auth dependencies"): a ``viewer`` gets 403.
 
 Upload, list and download write one LogBook entry each (docs/API.md "LogEntry"):
 ``logged(Action.X)`` names the action, the success entry is committed with the
@@ -21,15 +22,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import FormData, UploadFile
 
 from app import storage
-from app.auth import CurrentUser, current_user
+from app.auth import CurrentUser, current_user, require_write
 from app.db import get_session
 from app.errors import ApiError, mark_success_logged
 from app.logbook import Action, log_event, logged
+from app.models import User
 
 from . import service
 from .schemas import FileList, FileOut
 
 DbSession = Annotated[AsyncSession, Depends(get_session)]
+# The uploader: a valid token and a role that may upload new files.
+WriteUser = Annotated[User, Depends(require_write)]
 
 router = APIRouter(prefix="/api/files", tags=["files"], dependencies=[Depends(current_user)])
 
@@ -57,12 +61,15 @@ _UPLOAD_FORM = {
 
 
 @router.post("", status_code=201, openapi_extra=_UPLOAD_FORM, dependencies=[logged(Action.UPLOAD)])
-async def upload_file(request: Request, user: CurrentUser, session: DbSession) -> FileOut:
+async def upload_file(request: Request, user: WriteUser, session: DbSession) -> FileOut:
     """Upload a new file as version 1: ``multipart/form-data`` with one field ``file``."""
     # The form is parsed here instead of declaring an ``UploadFile`` parameter,
     # because FastAPI reads such a body to disk before any dependency or check
-    # runs. This way ``current_user`` (the token check in Phase 2) and the
-    # Content-Length check reject a request before its body is read.
+    # runs. This way the token check (``current_user``), the role check
+    # (``require_write``: 403 for a viewer) and the Content-Length check reject a
+    # request before its body is read, so a refused upload stores nothing. Their
+    # errors go through app.errors, which writes the failed UPLOAD entry once
+    # the user is known.
     max_bytes = request.app.state.settings.max_upload_bytes
     _check_content_length(request, max_bytes)
     async with request.form(max_files=1) as form:

@@ -40,7 +40,7 @@ Dates, the day-1 agreements and the full checklist: [PLAN §10](../PLAN.md#10-sc
 |---|---|
 | Until presentation 2 (Mon 30 Nov) | Login page and logout button (against `API.md` until A's pull request lands); presentation 2 deck |
 | Until Sun 6 Dec — users, rights & LogBook | Token handling (refresh cookie + access token, `apiFetch` in `API.md`); hide actions the user has no right to; admin pages for users (create / deactivate) and the LogBook (filters, CSV / JSON export buttons); share dialog *(cut if late)* |
-| W9–W10 (7–20 Dec) | Version history panel (version, date, size, uploader) with Download and Restore |
+| W9–W10 (7–20 Dec) | Version history panel (version, date, size, uploader) with Download and Restore; Delete button (FR13), shown only when `permissions.can_delete`, with a confirmation step |
 | W11 (4–10 Jan) | Device testing on Azure: computer, tablet and smartphone, all six functions; presentation 3 deck |
 | After presentation 3 (11–25 Jan) | `npm audit`; user guide with screenshots (collect them after every feature) |
 

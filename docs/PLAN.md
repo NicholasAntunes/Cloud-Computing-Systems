@@ -29,6 +29,7 @@ A system for exchanging documents and photos between client devices (computer, t
 | FR10 | LogBook export to CSV / JSON; admin view with filters | LogBook (essential) | 6 Dec |
 | FR11 | Admin creates / deactivates users | Good grade | 6 Dec |
 | FR12 | Owner shares a file with another user (read or update) | Should | 6 Dec (cut if late) |
+| FR13 | Owner or admin deletes a file (soft delete: hidden everywhere; blob and LogBook history kept) | Should | 20 Dec |
 
 ### Non-functional
 
@@ -400,9 +401,11 @@ Authentication and the LogBook are built together, so all four roles work in par
 - [ ] `READ` / `UPDATE` checks on B's version endpoints
 - [ ] Security headers (HSTS, `nosniff`, `frame-ancestors`) set in the API, because on Azure there is no Caddy in front of it; CORS limited to our web origin
 - [ ] With D: login and refresh working on Azure (see the risk below)
+- [ ] Delete (FR13): `DELETE /api/files/{id}` → `204`, owner or admin only (another user gets `403`, or `404` if they can't read the file). Soft delete: sets `files.deleted_at` and keeps the blobs, so LogBook entries still point at a real file; one `DELETE` LogBook entry; `can_delete` in the File JSON comes from the rights function. Tests: owner and admin can delete, another user can't, a deleted file is gone from list, detail and download
 
 **C**
 - [ ] Version history panel (version, date, size, uploader) with Download and Restore
+- [ ] Delete button, shown only when `permissions.can_delete`, with a confirmation step (FR13)
 
 **D (lead) — trial Azure deployment**
 - [ ] Deploy the 6 Dec state with the steps in §11

@@ -138,8 +138,9 @@ class RefreshToken(Base):
     a leaked table can't be used to log in. ``token_hash`` is unique, which also
     indexes the lookup on refresh and logout. A token is valid while
     ``revoked_at`` is NULL and ``expires_at`` is in the future; logout, rotation and
-    deactivation set ``revoked_at``. ``user_id`` is indexed for deactivation, which
-    revokes all of a user's tokens (docs/API.md "Revoking a user's refresh tokens").
+    deactivation set ``revoked_at``. ``user_id`` is indexed for deactivation and
+    refresh-token reuse detection, which revoke all of a user's tokens (docs/API.md
+    "Revoking a user's refresh tokens", "Refresh").
     """
 
     __tablename__ = "refresh_tokens"
