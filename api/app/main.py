@@ -47,6 +47,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/api/openapi.json",
     )
     install_error_handlers(app)
+    app.include_router(auth.router)
     app.include_router(files.router)
 
     @app.get("/api/health", tags=["health"])

@@ -16,9 +16,11 @@ What the app must provide (task 1b, docs/roles/A-my-tasks.md):
     app.errors.ApiError(status, code, message, details=None)
 
 App imports happen inside the fixtures, so B's storage tests still run while the
-API doesn't exist yet. Tables are recreated once per test session and emptied before
-every test. All tests share the blob container ``api-tests``, emptied before and after
-every test (only re-exported ``app.storage`` functions are used).
+API doesn't exist yet. ``client`` and ``make_client`` send the seeded admin's access
+token (Phase 2: every route except login, refresh and health needs one). Tables are
+recreated once per test session and emptied before every test. All tests share the
+blob container ``api-tests``, emptied before and after every test (only re-exported
+``app.storage`` functions are used).
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from typing import Any
 import httpx
 import pytest
 import pytest_asyncio
-from helpers import TEST_DATABASE_URL, make_settings
+from helpers import TEST_DATABASE_URL, auth_headers, make_settings
 
 from app import storage
 
@@ -89,22 +91,37 @@ async def make_client(db) -> AsyncIterator[Callable[..., Any]]:
 
     Runs the app's lifespan (startup + shutdown) around the client. ``configure``
     gets the FastAPI app before startup, e.g. to add a test-only route.
+
+    The client is logged in as the admin seeded at startup: every request sends
+    ``helpers.auth_headers`` for that user (no login request, so no ``LOGIN``
+    entry and no refresh token). ``login=False`` gives a client without a token,
+    and so does an ``admin_username`` override that no user has.
     """
     from app.main import create_app
 
     @asynccontextmanager
     async def factory(
-        configure: Callable[[Any], None] | None = None, **overrides: Any
+        configure: Callable[[Any], None] | None = None, *, login: bool = True, **overrides: Any
     ) -> AsyncIterator[httpx.AsyncClient]:
-        app = create_app(make_settings(**overrides))
+        settings = make_settings(**overrides)
+        app = create_app(settings)
         if configure:
             configure(app)
         try:
             async with app.router.lifespan_context(app):
                 await _empty_container()
+                headers = {}
+                if login:
+                    admins = db(
+                        "SELECT id FROM users WHERE username = :u", u=settings.admin_username
+                    )
+                    if admins:
+                        headers = auth_headers(admins[0]["id"], settings)
                 # raise_app_exceptions=False: get the 500 response instead of the re-raise.
                 transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-                async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+                async with httpx.AsyncClient(
+                    transport=transport, base_url="http://test", headers=headers
+                ) as c:
                     try:
                         yield c
                     finally:

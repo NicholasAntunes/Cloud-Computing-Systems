@@ -186,10 +186,8 @@ async def test_require_write_returns_admin(make_client):
 async def test_require_write_refuses_viewer_with_403(make_client, db):
     async with make_client(_configure) as client:
         db("UPDATE users SET role = 'viewer'")
-        # current_user still looks for an admin, so the stub can't see a viewer; skip then.
+        # current_user reloads the user on every request, so it sees the viewer role.
         r = await client.get("/api/_t/write")
-        if r.status_code == 500:
-            pytest.skip("current_user stub only returns admins")
         assert_error(r, 403, "FORBIDDEN")
 
 

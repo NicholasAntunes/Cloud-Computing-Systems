@@ -23,6 +23,8 @@ dependencies = [
     "alembic>=1.20,<2",
     # Password hashing (Argon2id).
     "argon2-cffi>=25.1",
+    # Access tokens (JWT, HS256). 2.10+ checks that "sub" is a string.
+    "pyjwt>=2.10,<3",
 ]
 
 [project.optional-dependencies]
