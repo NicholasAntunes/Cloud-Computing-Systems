@@ -104,7 +104,7 @@ One LogBook row. Returned by `GET /api/logbook` and the JSON export; the CSV exp
 
 - Flat on purpose, so the list, the JSON export and the CSV columns are the same fields.
 - `user_id` is `null` only for a `LOGIN_FAILED` with an unknown username; `username` is then the name that was typed.
-- `file_id` and `version_no` are `null` when the action isn't about one file. `file_id` can name a file that doesn't exist: ID-guessing attempts are recorded too.
+- `file_id` and `version_no` are `null` when the action isn't about one file. `file_id` can name a file that doesn't exist: ID-guessing attempts are recorded too. A failure entry takes `file_id` from the path when it is a valid UUID; its `version_no` is `null`.
 - `ip` is the client's address (Caddy passes it on; see D's `FORWARDED_ALLOW_IPS`). `user_agent` is cut to 512 characters.
 
 | `action` | Written by |
@@ -121,7 +121,7 @@ One LogBook row. Returned by `GET /api/logbook` and the JSON export; the CSV exp
 | `USER_CREATE` | `POST /api/users` |
 | `USER_DEACTIVATE` | `POST /api/users/{id}/deactivate` |
 
-**One request, one entry.** Once the user is known, every request to one of these endpoints writes exactly one entry: `success: true` if it answers 2xx, otherwise `success: false`. A request turned away with `401` before the user is known (no token, expired token) writes nothing. Login is the exception: it always writes `LOGIN` or `LOGIN_FAILED`. A `DOWNLOAD` is recorded when the download starts; a connection dropped half-way isn't recorded as a failure.
+**One request, one entry.** Once the user is known, every request to one of these endpoints writes exactly one entry: `success: true` if it answers 2xx, otherwise `success: false`. A request turned away with `401` before the user is known (no token, expired token) writes nothing. Login is the exception: it always writes `LOGIN` or `LOGIN_FAILED`. A `DOWNLOAD` is recorded when the download starts (file found, blob opened, entry committed before the first byte); a connection dropped or a storage error half-way isn't recorded as a failure.
 
 `details` is `null` or one of:
 
@@ -463,10 +463,20 @@ class FileAccess:
 
 
 async def current_user(request: Request) -> User: ...
-def require(right: Right) -> params.Depends: ...  # Right.READ or Right.UPDATE
+CurrentUser = Annotated[User, Depends(current_user)]
+
+# Returns the dependency, so it goes inside Depends(): Depends(require(Right.READ)).
+def require(right: Right) -> Callable[..., Awaitable[FileAccess]]: ...  # READ or UPDATE
 async def require_write(user: CurrentUser) -> User: ...
 async def require_admin(user: CurrentUser) -> User: ...
+
+
+class UserOut(BaseModel):  # the User object above
+    @classmethod
+    def from_user(cls, user: User) -> UserOut: ...
 ```
+
+All of these import from `app.auth`, as do `Permissions` and `Capabilities` (the `permissions` and `capabilities` objects of the File and User JSON).
 
 | Dependency | Use on | Returns | Refuses with |
 |---|---|---|---|
@@ -475,9 +485,9 @@ async def require_admin(user: CurrentUser) -> User: ...
 | `require_write` | `POST /api/files` | `User` | `403` `FORBIDDEN` for a `viewer` |
 | `require_admin` | `/api/users…`, `/api/logbook…` | `User` | `403` `FORBIDDEN` |
 
-- The rules live in one pure function in `app/auth/rights.py` that works out a user's `Permissions` on a file. `require()` and the `permissions` in the File JSON both use it, so the UI and the server can't disagree.
+- The rules live in one pure function in `app/auth/rights.py` that works out a user's `Permissions` on a file (`permissions_for`). `require()` and the `permissions` in the File JSON both use it, so the UI and the server can't disagree. Likewise `capabilities_for` works out a user's `capabilities` from the role; `require_write` and `UserOut.from_user` use it, and `require_admin` checks `role = admin`.
 - `current_user` and `require()` use their own short session, as `current_user` does today, so no database connection stays open while a file streams.
-- **Until A's login pull request lands**, stubs with the final names and signatures are on `main`: `current_user` returns the admin, `require()` returns the file (404 if missing or deleted) with every permission `true`, and `require_write` / `require_admin` return the admin. Build against these now.
+- **Until A's login pull request lands**, stubs with the final names and signatures are on `main`: `current_user` returns the admin, `require()` returns the file (404 if missing or deleted) with every permission `true`, and `require_write` / `require_admin` return the admin (they already check the role). Build against these now.
 
 Example, B's new-version route:
 
@@ -500,7 +510,7 @@ async def new_version(
 ```
 59eb015ba1ea  users, files, file_versions       on main
   └─ B        logbook (5202f4fa30a3)            on main, went first
-       └─ A   refresh_tokens, file_permissions  down_revision = "5202f4fa30a3"
+       └─ A   refresh_tokens, file_permissions (c2e3248a15a9)  down_revision = "5202f4fa30a3"
 ```
 
 - A's first pull request holds only the two tables, their migration, the dependency stubs above and a test that Alembic has exactly one head. Login and tokens follow in a second pull request.

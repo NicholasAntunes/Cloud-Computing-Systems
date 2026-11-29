@@ -11,22 +11,26 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 
+from fastapi import Request
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from starlette.datastructures import UploadFile
 
 from app import storage
+from app.auth import Permissions
 from app.errors import ApiError
+from app.logbook import Action, log_event
 from app.models import File, FileVersion, User
 
-from .schemas import FileList, FileOut, Permissions, UserRef
+from .schemas import FileList, FileOut, UserRef
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_CONTENT_TYPE = "application/octet-stream"
 
-# Phase 1 has no rights yet: the admin may do everything.
+# Phase 1 has no rights yet: the admin may do everything. The rights rules replace
+# this with app.auth.permissions_for for the requesting user.
 _ALL_RIGHTS = Permissions(can_read=True, can_update=True, can_share=True, can_delete=True)
 
 _Owner = aliased(User, name="owner")
@@ -118,14 +122,16 @@ def _content_type(declared: str | None) -> str:
 
 
 async def create_file(
-    session: AsyncSession, user: User, upload: UploadFile, max_bytes: int
+    session: AsyncSession, request: Request, user: User, upload: UploadFile, max_bytes: int
 ) -> FileOut:
     """Store ``upload`` as a new file with version 1 and return it.
 
     The blob is streamed first, under a new UUID (never the user's file name);
-    then ``files`` and ``file_versions`` are inserted in one transaction. If the
-    database step fails, the blob is deleted again, so no file is left half
-    stored. ``upload.filename`` must already be checked (non-empty, ≤ 255 chars).
+    then ``files``, ``file_versions`` and the ``UPLOAD`` LogBook entry are
+    inserted in one transaction (``request`` gives the entry its IP and user
+    agent). If the database step fails, the blob is deleted again, so no file is
+    left half stored and the LogBook never records an upload that didn't happen.
+    ``upload.filename`` must already be checked (non-empty, ≤ 255 chars).
 
     Raises:
         storage.FileTooLarge: more than ``max_bytes`` were received; nothing stored.
@@ -162,6 +168,7 @@ async def create_file(
                     uploaded_by=user.id,
                 )
             )
+            await log_event(session, request, Action.UPLOAD, user, file_id=file_id, version_no=1)
             # Read back with the detail query (this flushes the inserts), so upload,
             # list and detail always return the same File.
             return await get_file(session, file_id)

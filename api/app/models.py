@@ -1,7 +1,7 @@
 """Database tables (SQLAlchemy 2), see docs/PLAN.md §6.
 
-Tables so far: ``users``, ``files``, ``file_versions`` and ``logbook``.
-``file_permissions`` and ``refresh_tokens`` come with authentication (role A).
+Tables: ``users``, ``files``, ``file_versions``, ``file_permissions``,
+``refresh_tokens`` and ``logbook``.
 
 Every timestamp is ``timestamptz`` set by PostgreSQL (``now()``), so all rows share
 one clock; ``app.db`` makes the connection return them in UTC. The schema itself
@@ -113,6 +113,44 @@ class FileVersion(Base):
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class FilePermission(Base):
+    """A right one user was given on someone else's file (``PUT /api/files/{id}/permissions``).
+
+    At most one row per file and user: the primary key ``(file_id, user_id)``
+    also serves the lookup of a user's rights on a file. The owner needs no row;
+    the rules that combine owner, role and these flags are in ``app.auth.rights``.
+    """
+
+    __tablename__ = "file_permissions"
+
+    file_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("files.id"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    can_read: Mapped[bool]
+    can_update: Mapped[bool]
+
+
+class RefreshToken(Base):
+    """One issued refresh token (docs/PLAN.md §5): login and every refresh add a row.
+
+    Only the SHA-256 hash of the token is stored (hex), never the token itself, so
+    a leaked table can't be used to log in. ``token_hash`` is unique, which also
+    indexes the lookup on refresh and logout. A token is valid while
+    ``revoked_at`` is NULL and ``expires_at`` is in the future; logout, rotation and
+    deactivation set ``revoked_at``. ``user_id`` is indexed for deactivation, which
+    revokes all of a user's tokens (docs/API.md "Revoking a user's refresh tokens").
+    """
+
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)  # SHA-256, hex
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Set by the API: issued_at + REFRESH_TOKEN_DAYS.
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class LogEntry(Base):

@@ -1,38 +1,21 @@
-"""Response bodies of the file endpoints: the File object of docs/API.md."""
+"""Response bodies of the file endpoints: the File object of docs/API.md.
+
+``Permissions`` is defined with the rules that fill it, in ``app.auth.rights``.
+"""
 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
-from typing import Annotated
 
-from pydantic import BaseModel, PlainSerializer, WithJsonSchema
+from pydantic import BaseModel
 
-
-def _utc_iso(value: datetime) -> str:
-    """``2026-11-02T14:05:31Z``: UTC, whole seconds, ``Z`` (docs/API.md "Dates")."""
-    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-UtcDateTime = Annotated[
-    datetime,
-    PlainSerializer(_utc_iso, return_type=str),
-    WithJsonSchema({"type": "string", "format": "date-time"}),
-]
+from app.auth import Permissions
+from app.schemas import UtcDateTime
 
 
 class UserRef(BaseModel):
     id: int
     username: str
-
-
-class Permissions(BaseModel):
-    """What the current user may do with this file. Phase 1: everything."""
-
-    can_read: bool
-    can_update: bool
-    can_share: bool
-    can_delete: bool
 
 
 class FileOut(BaseModel):
