@@ -1,9 +1,24 @@
-import type { ApiError, FileItem, FileListResponse } from '../types';
+import type { ApiError, AuthResponse, FileItem, FileListResponse, User } from '../types';
 
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
 const MOCK_MODE = import.meta.env.DEV && import.meta.env.VITE_USE_MOCK_DATA !== 'false';
 
 let accessToken: string | null = null;
+let mockLoggedIn = false;
+
+const mockUser: User = {
+  id: 1,
+  username: 'admin',
+  email: 'admin@example.com',
+  role: 'admin',
+  capabilities: {
+    upload: true,
+    manage_users: true,
+    view_logbook: true,
+  },
+};
+
+const NO_RETRY = ['/api/auth/login', '/api/auth/refresh', '/api/auth/logout'];
 
 const mockFiles: FileItem[] = [
   {
@@ -60,6 +75,57 @@ export function setAccessToken(token: string | null): void {
   accessToken = token;
 }
 
+export async function login(username: string, password: string): Promise<User> {
+  if (!username.trim() || !password) {
+    throw createApiError('VALIDATION_ERROR', 'Enter both username and password.');
+  }
+
+  if (MOCK_MODE) {
+    await mockDelay();
+    mockLoggedIn = true;
+    accessToken = 'mock-access-token';
+    return { ...mockUser, username: username.trim() };
+  }
+
+  const response = await apiFetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: username.trim(), password }),
+  });
+  const body = (await response.json()) as AuthResponse;
+  accessToken = body.access_token;
+  return body.user;
+}
+
+export async function refresh(): Promise<User | null> {
+  if (MOCK_MODE) {
+    await mockDelay();
+    if (!mockLoggedIn) return null;
+    accessToken = 'mock-access-token';
+    return mockUser;
+  }
+
+  const response = await fetch('/api/auth/refresh', { method: 'POST' });
+  if (!response.ok) {
+    accessToken = null;
+    return null;
+  }
+  const body = (await response.json()) as AuthResponse;
+  accessToken = body.access_token;
+  return body.user;
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await apiFetch('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // Logout is local-first: the access token must be dropped even if API cleanup fails.
+  } finally {
+    mockLoggedIn = false;
+    accessToken = null;
+  }
+}
+
 function createApiError(code: string, message: string, details?: unknown): ApiError {
   return details === undefined ? { code, message } : { code, message, details };
 }
@@ -82,7 +148,7 @@ async function errorFromResponse(response: Response): Promise<ApiError> {
   }
 }
 
-export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+export async function apiFetch(path: string, init: RequestInit = {}, retried = false): Promise<Response> {
   if (!path.startsWith('/api/')) {
     throw createApiError('INVALID_API_PATH', 'Le richieste devono usare un percorso relativo /api/.');
   }
@@ -90,6 +156,11 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   const headers = new Headers(init.headers);
   if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
   const response = await fetch(path, { ...init, headers });
+
+  if (response.status === 401 && !retried && !NO_RETRY.includes(path)) {
+    const refreshedUser = await refresh();
+    if (refreshedUser) return apiFetch(path, init, true);
+  }
 
   if (!response.ok) throw await errorFromResponse(response);
   return response;

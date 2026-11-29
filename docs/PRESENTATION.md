@@ -126,6 +126,7 @@ Walk through one upload: HTTPS request → token checked → write right checked
   - [ ] Local environment running (Azurite + PostgreSQL in Docker)
   - [ ] Upload / list / download working over HTTPS
   - [ ] Architecture and data model defined
+  - [ ] Login, logout and in-memory access-token handling
 - **Final result:** to be reported as success / partial success / failure at the end, judged against the measures of success (slide 13)
 
 **Speaker notes**

@@ -33,3 +33,24 @@ export interface ApiError {
   message: string;
   details?: unknown;
 }
+
+export interface UserCapabilities {
+  upload: boolean;
+  manage_users: boolean;
+  view_logbook: boolean;
+}
+
+export interface User {
+  id: number;
+  username: string;
+  email: string;
+  role: 'viewer' | 'user' | 'admin';
+  capabilities: UserCapabilities;
+}
+
+export interface AuthResponse {
+  access_token: string;
+  token_type: 'bearer';
+  expires_in: number;
+  user: User;
+}

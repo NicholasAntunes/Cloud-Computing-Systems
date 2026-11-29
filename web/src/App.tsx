@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { downloadFile, fetchFiles, uploadFile } from './api/client';
-import type { FileItem } from './types';
+import { downloadFile, fetchFiles, login, logout, refresh, uploadFile } from './api/client';
+import type { FileItem, User } from './types';
 import './App.css';
 
 function formatSize(bytes: number): string {
@@ -35,6 +35,12 @@ function FileIcon({ contentType }: { contentType: string }) {
 }
 
 export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [loggingIn, setLoggingIn] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [files, setFiles] = useState<FileItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -44,6 +50,21 @@ export default function App() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    let active = true;
+    refresh()
+      .then((currentUser) => {
+        if (active) setUser(currentUser);
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
     let active = true;
     fetchFiles()
       .then((response) => {
@@ -58,7 +79,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [user]);
 
   const visibleFiles = useMemo(() => {
     const query = search.trim().toLocaleLowerCase('it');
@@ -96,6 +117,88 @@ export default function App() {
     }
   }
 
+  async function handleLogin(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLoggingIn(true);
+    setNotice(null);
+    try {
+      setUser(await login(username, password));
+      setPassword('');
+    } catch (error) {
+      setNotice({ kind: 'error', message: messageFromError(error) });
+    } finally {
+      setLoggingIn(false);
+    }
+  }
+
+  async function handleLogout() {
+    setLoggingOut(true);
+    await logout();
+    setUser(null);
+    setFiles([]);
+    setLoggingOut(false);
+  }
+
+  if (authLoading) {
+    return (
+      <main className="auth-shell">
+        <div className="auth-loading">Loading workspace…</div>
+      </main>
+    );
+  }
+
+  if (!user) {
+    return (
+      <main className="auth-shell">
+        <section className="login-card" aria-labelledby="login-title">
+          <div className="brand login-brand">
+            <span className="brand-mark" aria-hidden="true"><span /></span>
+            <span>cloudspace</span>
+          </div>
+          <div className="login-heading">
+            <p className="eyebrow">SECURE WORKSPACE</p>
+            <h1 id="login-title">Welcome back</h1>
+            <p className="subtitle">Sign in to access your files.</p>
+          </div>
+          {notice && (
+            <div className={`notice notice-${notice.kind}`} role="alert">
+              <span>!</span>
+              <p>{notice.message}</p>
+            </div>
+          )}
+          <form onSubmit={(event) => void handleLogin(event)}>
+            <label>
+              Username
+              <input
+                autoComplete="username"
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                placeholder="Enter your username"
+                disabled={loggingIn}
+                required
+              />
+            </label>
+            <label>
+              Password
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Enter your password"
+                disabled={loggingIn}
+                required
+              />
+            </label>
+            <button className="button button-primary login-button" type="submit" disabled={loggingIn}>
+              {loggingIn ? 'Signing in…' : 'Sign in'}
+            </button>
+          </form>
+        </section>
+      </main>
+    );
+  }
+
   return (
     <main className="app-shell">
       <header className="topbar">
@@ -104,8 +207,11 @@ export default function App() {
           <span>cloudspace</span>
         </a>
         <div className="account">
-          <span className="account-avatar" aria-hidden="true">A</span>
-          <span className="account-name">Admin</span>
+          <span className="account-avatar" aria-hidden="true">{user.username.slice(0, 1).toUpperCase()}</span>
+          <span className="account-name">{user.username}</span>
+          <button className="logout-button" type="button" onClick={() => void handleLogout()} disabled={loggingOut}>
+            {loggingOut ? 'Signing out…' : 'Logout'}
+          </button>
         </div>
       </header>
 
@@ -116,6 +222,7 @@ export default function App() {
             <h1>Your files</h1>
             <p className="subtitle">All your documents, organized in one place.</p>
           </div>
+          {user.capabilities.upload && (
           <div className="upload-control">
             <input
               ref={inputRef}
@@ -131,6 +238,7 @@ export default function App() {
             </button>
             <span className="upload-hint">Up to 100 MB</span>
           </div>
+          )}
         </div>
 
         {notice && (
