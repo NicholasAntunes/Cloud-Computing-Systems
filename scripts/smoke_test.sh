@@ -16,7 +16,7 @@
 set -euo pipefail
 
 BASE_URL="${BASE_URL:-https://localhost}"
-HTTP_URL="${BASE_URL/https:\/\//http:\/\/}"
+HTTP_URL="http://${BASE_URL#https://}"
 CURL_OPTS=(-sS -k) # -k allows Caddy's local internal CA certificate
 
 TMP_DIR="$(mktemp -d)"
